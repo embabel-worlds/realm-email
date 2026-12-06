@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Orbit</title>
+<meta name="description" content="Your email as a sky: the people you write to as bubbles sized by how much you exchange and placed by how recently, coloured by whose turn it is; the topics your mail is about; and a search that lights up who was in it.">
+<link rel="stylesheet" href="/api/v1/apps-runtime/v1/theme.css">
+<script src="/api/v1/apps-runtime/v1/embabel.js"></script>
+<script src="/api/v1/apps-runtime/gateway.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+<script type="application/embabel-app+json">
+{"version": 1, "name": "orbit", "title": "Orbit", "requires": {"lenses": [], "views": ["InboxPeople", "InboxThreads", "InboxSearch", "InboxSearchWords"], "realms": ["email"], "namespaces": ["ai"]}}
+</script>
+<style>
+  :root {
+    --bg: #07070c; --surface: #11111a; --surface-2: #171722; --border: #1e1e2e; --border-2: #2a2a3d;
+    --text: #e8e9ee; --mid: #a0a4b0; --dim: #6b7080;
+    --yours: #f5b64c; --theirs: #63c0f5; --settled: #c9cbe0; --quiet: #545868; --machine: #3a3d4c;
+    --good: #3fd73c; --accent: #9f77cd;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 15px; line-height: 1.45; }
+  body { padding-bottom: 48px; min-height: 100vh;
+    background: radial-gradient(900px 600px at 38% 40%, rgba(159,119,205,.08), transparent 70%),
+                radial-gradient(1200px 500px at 90% -10%, rgba(99,192,245,.05), transparent 60%), var(--bg); }
+  a { color: var(--theirs); text-decoration: none; } a:hover { text-decoration: underline; }
+  button { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border-2);
+    border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  button:hover { border-color: var(--theirs); }
+  button[aria-pressed="true"] { background: var(--surface-2); border-color: var(--accent); }
+  .num { font-variant-numeric: tabular-nums; }
+
+  header.top { max-width: 1440px; margin: 0 auto; padding: 22px 24px 6px; display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.02em; }
+  h1 span { color: var(--dim); font-weight: 400; font-size: 15px; margin-left: 8px; }
+  .modes { display: flex; gap: 6px; }
+  .search { flex: 1; min-width: 260px; display: flex; gap: 8px; align-items: center; background: var(--surface);
+    border: 1px solid var(--border-2); border-radius: 12px; padding: 8px 12px; }
+  .search:focus-within { border-color: var(--theirs); box-shadow: 0 0 0 4px rgba(99,192,245,.08); }
+  .search input { flex: 1; background: transparent; border: 0; outline: 0; color: var(--text); font-size: 15.5px; }
+  .search input::placeholder { color: var(--dim); }
+
+  main { max-width: 1440px; margin: 0 auto; padding: 8px 24px; display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 18px; }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+
+  #sky { position: relative; height: min(76vh, 760px); min-height: 460px; border-radius: 20px; overflow: hidden;
+    border: 1px solid var(--border); background: radial-gradient(closest-side, rgba(23,23,34,.9), rgba(7,7,12,.6)); }
+  #sky svg { width: 100%; height: 100%; display: block; }
+  .ring { fill: none; stroke: rgba(255,255,255,.05); }
+  .ringlabel { fill: var(--dim); font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase; }
+  .orglabel { fill: rgba(200,203,224,.38); font-size: 11px; pointer-events: none; }
+  .bubble { cursor: pointer; transition: opacity .25s; }
+  .bubble text { pointer-events: none; fill: #0b0b12; font-weight: 600; }
+  .bubble .name { fill: var(--text); font-weight: 500; font-size: 11px; paint-order: stroke; stroke: rgba(7,7,12,.85); stroke-width: 3px; }
+  .bubble.dim { opacity: .14; }
+  .bubble.lit .core { filter: url(#glow); }
+  .bubble:focus { outline: none; } .bubble:focus .core { stroke: #fff; stroke-width: 2; }
+  .pulse { fill: none; stroke: var(--yours); stroke-width: 2; animation: pulse 2.4s ease-out infinite; transform-box: fill-box; transform-origin: center; }
+  @keyframes pulse { 0% { opacity: .9; transform: scale(1); } 100% { opacity: 0; transform: scale(1.55); } }
+  .drift { animation: drift var(--dur, 9s) ease-in-out infinite alternate; transform-box: fill-box; }
+  @keyframes drift { from { transform: translate(0, 0); } to { transform: translate(var(--dx, 2px), var(--dy, -3px)); } }
+  @media (prefers-reduced-motion: reduce) { .pulse, .drift { animation: none; } }
+  .you text { fill: var(--text); font-size: 11px; font-weight: 600; }
+
+  #tip { position: absolute; pointer-events: none; z-index: 5; max-width: 300px; display: none;
+    background: rgba(17,17,26,.97); border: 1px solid var(--border-2); border-radius: 12px; padding: 10px 12px;
+    box-shadow: 0 12px 40px rgba(0,0,0,.5); font-size: 13px; color: var(--mid); }
+  #tip b { color: var(--text); font-weight: 600; }
+
+  .legend { position: absolute; left: 14px; bottom: 12px; display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--mid);
+    background: rgba(7,7,12,.7); padding: 6px 10px; border-radius: 10px; }
+  .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+  .legend .scale { color: var(--dim); }
+  .status { position: absolute; inset: 0; display: grid; place-items: center; color: var(--mid); text-align: center; padding: 40px; }
+  .status.error { color: #ff8a80; }
+
+  aside { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; overflow: hidden; }
+  .tabs { display: flex; border-bottom: 1px solid var(--border); }
+  .tabs button { flex: 1; border: 0; border-radius: 0; background: transparent; padding: 10px 6px; color: var(--mid); font-size: 13px; }
+  .tabs button[aria-selected="true"] { color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+  .tabs .n { display: inline-block; min-width: 20px; padding: 0 6px; margin-left: 4px; border-radius: 999px; background: var(--surface-2); font-size: 11.5px; }
+  .tabs .yours .n { background: rgba(245,182,76,.18); color: var(--yours); }
+  .list { max-height: min(62vh, 620px); overflow-y: auto; }
+  .row { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--border); border-radius: 0;
+    background: transparent; padding: 10px 14px; cursor: pointer; }
+  .row:hover, .row:focus { background: var(--surface-2); outline: none; }
+  .row .subj { color: var(--text); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .meta { color: var(--dim); font-size: 12.5px; margin-top: 2px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .row .snippet { color: var(--mid); font-size: 12.5px; margin-top: 4px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .age { color: var(--yours); }
+  .score { font-variant-numeric: tabular-nums; color: var(--mid); border: 1px solid var(--border-2); border-radius: 6px; padding: 0 5px; font-size: 11.5px; }
+  .empty { padding: 18px 14px; color: var(--dim); font-size: 13.5px; }
+  mark { background: rgba(245,182,76,.25); color: var(--text); border-radius: 3px; padding: 0 1px; }
+
+  .detail { padding: 16px; }
+  .detail h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
+  .detail .sub { color: var(--dim); font-size: 13px; margin-top: 2px; }
+  .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 12px 0; }
+  .fact { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; }
+  .fact .v { font-size: 17px; font-weight: 600; } .fact .k { color: var(--dim); font-size: 11.5px; }
+  .say { color: var(--mid); font-size: 13.5px; margin: 8px 0 4px; }
+  .close { float: right; padding: 2px 8px; font-size: 13px; }
+  .reader { padding: 4px 16px 16px; font-size: 14px; color: var(--text); }
+  .reader h1, .reader h2, .reader h3 { font-size: 13.5px; color: var(--theirs); margin: 16px 0 4px; font-weight: 600; }
+  .reader p { margin: 6px 0; } .reader blockquote { border-left: 2px solid var(--border-2); margin: 6px 0; padding-left: 10px; color: var(--mid); }
+  .chiprow { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .chip { font-size: 12px; border: 1px solid var(--border-2); border-radius: 999px; padding: 3px 10px; color: var(--mid); background: transparent; }
+  .chip:hover { color: var(--text); }
+  .note { color: var(--dim); font-size: 12.5px; padding: 8px 14px; }
+
+  footer { max-width: 1440px; margin: 10px auto 0; padding: 0 24px; color: var(--dim); font-size: 12.5px; }
+  #how { display: none; max-width: 900px; margin: 18px auto 0; padding: 20px 24px; background: var(--surface); border: 1px solid var(--border-2); border-radius: 14px; color: var(--mid); font-size: 14px; }
+  #how h2 { color: var(--text); font-size: 17px; } #how h3 { color: var(--text); font-size: 14.5px; margin-top: 18px; }
+  #how pre { white-space: pre-wrap; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-size: 12.5px; }
+  @media (max-width: 640px) { header.top, main, footer { padding-left: 16px; padding-right: 16px; } #sky { height: 62vh; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Orbit <span>your mail as a sky</span></h1>
+  <div class="modes" role="group" aria-label="What the bubbles are">
+    <button id="modePeople" aria-pressed="true">People</button>
+    <button id="modeTopics" aria-pressed="false">Topics</button>
+  </div>
+  <form class="search" id="searchForm" role="search">
+    <span aria-hidden="true">⌕</span>
+    <input id="q" type="search" autocomplete="off" placeholder="Find in your mail, by meaning or by the words: “the indemnity cap”, “invoice 2093”…" aria-label="Find in your mail">
+  </form>
+</header>
+
+<main>
+  <section id="sky" aria-label="Your correspondents">
+    <div class="status" id="skyStatus">Reading your mail…</div>
+    <div id="tip" role="tooltip"></div>
+    <div class="legend" id="legend" hidden>
+      <span><i style="background:var(--yours)"></i>waiting on you</span>
+      <span><i style="background:var(--theirs)"></i>waiting on them</span>
+      <span><i style="background:var(--settled)"></i>settled</span>
+      <span><i style="background:var(--quiet)"></i>gone quiet</span>
+      <span class="scale" id="scaleNote">area = messages exchanged · nearer the centre = more recent</span>
+    </div>
+  </section>
+
+  <aside>
+    <div class="panel" id="side">
+      <div class="tabs" role="tablist" id="tabs">
+        <button role="tab" class="yours" data-tab="yours" aria-selected="true">Your turn <span class="n" id="nYours">0</span></button>
+        <button role="tab" data-tab="theirs" aria-selected="false">Their turn <span class="n" id="nTheirs">0</span></button>
+        <button role="tab" data-tab="quiet" aria-selected="false">Gone quiet <span class="n" id="nQuiet">0</span></button>
+      </div>
+      <div class="list" id="list" role="tabpanel"></div>
+    </div>
+  </aside>
+</main>
+
+<footer><a href="#" id="howLink">How it works</a></footer>
+<section id="how" aria-labelledby="howTitle">
+  <h2 id="howTitle">How Orbit works</h2>
+  <p>Orbit draws what your connected mailbox has brought this world. Nothing here is a copy of your inbox: each panel asks the world when you open it.</p>
+  <h3>The sky</h3>
+  <p>Each bubble is a person you correspond with. Its <b>area</b> is the messages you have exchanged (both ways), so a bubble twice the area is twice the mail. Its <b>distance from you</b>, at the centre, is how long since your last message either way: the rings are a week, a month and three months. Its <b>colour</b> is whose turn it is: amber when a thread with them is waiting on you (they wrote last and you have not answered; the number is how many), blue when you wrote last and are waiting on them, pale when nothing is open, grey when you have not been in touch for over a month though you used to be. People at the same organisation drift together. Automated senders are left out.</p>
+  <p>In <b>Topics</b>, each bubble is a subject your mail is about, grouped once by the world's model from the threads' subjects and the people in them, and kept in this browser until the threads change. Its area is the number of threads; its distance is how recently one moved; amber when one of them is waiting on you.</p>
+  <h3>The lists</h3>
+  <p><b>Your turn</b> is every thread waiting on you, the one waiting longest first. <b>Their turn</b> is every thread where you wrote last. <b>Gone quiet</b> is people you exchanged at least four messages with and have not been in touch with for 30 days, the longest silence first.</p>
+  <h3>Search</h3>
+  <p>Search runs two ways at once over the threads indexed as documents: by meaning, and by the exact words. A score of 1.0 means the words are there; a meaning-only score under 0.65 is usually unrelated, so those are listed apart and light no one up. The people in the matching threads light up in the sky.</p>
+  <h3>The views behind it</h3>
+  <pre id="howViews">InboxPeople, InboxThreads, InboxSearch, InboxSearchWords (realm-email, views/inbox.yml)</pre>
+  <p>An empty sky means no mailbox has been ingested into this world yet, or every thread was screened out as promotional. An empty search means no indexed thread matches: threads are indexed only when the server's <code>assistant.email.pipeline.index-threads</code> is on.</p>
+  <h3>What the world did here</h3>
+  <p>The relationship numbers come from the correspondence graph the email pipeline builds from headers alone, with no model call; the turn-taking is read from each thread's last message; the search is the same fused index your files use. One query language reaches all three.</p>
+</section>
+
+<script>
+(() => {
+  'use strict';
+  const QUIET_DAYS = 30;          // "gone quiet": no message either way for this long…
+  const QUIET_MIN_MESSAGES = 4;   // …with someone you exchanged at least this many with
+  const WEAK_MEANING = 0.65;      // a meaning-only match below this is usually unrelated: unrelated mail scores 0.55–0.62
+  const RINGS = [{ days: 7, label: 'a week' }, { days: 30, label: 'a month' }, { days: 90, label: '3 months' }];
+  const MAX_TOPIC_THREADS = 180;  // subjects sent to the model to group into topics
+  const DAY = 86400000;
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const now = Date.now();
+  const ms = (iso) => { const t = Date.parse(iso || ''); return Number.isFinite(t) ? t : null; };
+  const ago = (iso) => {
+    const t = ms(iso); if (t == null) return '';
+    const d = (now - t) / DAY;
+    if (d < 1 / 24) return 'just now';
+    if (d < 1) return Math.round(d * 24) + ' h';
+    if (d < 14) return Math.round(d) + ' d';
+    if (d < 60) return Math.round(d / 7) + ' wk';
+    return Math.round(d / 30) + ' mo';
+  };
+  const duration = (s) => (s == null ? '—' : s < 3600 ? Math.max(1, Math.round(s / 60)) + ' min' : s < 172800 ? Math.round(s / 3600) + ' h' : Math.round(s / 86400) + ' d');
+  const store = {
+    get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (_) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) { /* private window: recomputed next time */ } },
+  };
+
+  async function view(name, args) {
+    const env = await embabel.views.invoke(name, args || {}, { cache: false });
+    if (!env || env.status === 'FAILED' || env.error) throw new Error((env && env.error && env.error.message) || name + ' did not complete.');
+    return Array.isArray(env.data) ? env.data : [];
+  }
+  async function getJson(url) {
+    const r = await fetch(url, { credentials: 'include', headers: { Accept: 'application/json' } });
+    if (!r.ok) throw new Error(url + ' answered ' + r.status);
+    return r.json();
+  }
+  function parseJson(reply) {
+    const t = typeof reply === 'string' ? reply : (reply && (reply.text || reply.content)) || '';
+    const start = t.indexOf('{'); const end = t.lastIndexOf('}');
+    if (start < 0 || end < start) throw new Error('the model answered without JSON');
+    return JSON.parse(t.slice(start, end + 1));
+  }
+
+  /* ---------- state ---------- */
+  let people = [], threads = [], docsByThread = new Map(), topics = null;
+  let mode = 'people', tab = 'yours', lit = null, selected = null;
+
+  /* ---------- the model of a relationship: whose turn, how recent, how big ---------- */
+  function personState(p) {
+    if (p.awaitingYou > 0) return 'yours';
+    if (p.awaitingThem > 0) return 'theirs';
+    const last = ms(p.lastAt);
+    if (last != null && now - last > QUIET_DAYS * DAY && (p.interactions || 0) >= QUIET_MIN_MESSAGES) return 'quiet';
+    return 'settled';
+  }
+  const colour = { yours: 'var(--yours)', theirs: 'var(--theirs)', settled: 'var(--settled)', quiet: 'var(--quiet)' };
+  const fillOf = { yours: '#f5b64c', theirs: '#63c0f5', settled: '#c9cbe0', quiet: '#545868' };
+
+  /* Distance from the centre is time since last contact on a square-root scale, so the last week
+     gets room and a year-old contact still fits inside the frame. */
+  function radial(maxR) {
+    const outer = 365;
+    return (iso) => {
+      const t = ms(iso); const days = t == null ? outer : Math.min(outer, Math.max(0, (now - t) / DAY));
+      return 46 + Math.sqrt(days / outer) * (maxR - 46);
+    };
+  }
+
+  /* ---------- load ---------- */
+  async function load() {
+    try {
+      const [p, t] = await Promise.all([view('InboxPeople', {}), view('InboxThreads', {})]);
+      people = p.map((r) => Object.assign({}, r, { interactions: r.interactions != null ? r.interactions : (r.sent || 0) + (r.received || 0) }));
+      /* automatedBy names the machine that sent a thread, or 'none' for a person's mail. A thread is
+         someone's turn only when a person you correspond with is in it: a receipt or a newsletter
+         ends with their message too, and is not waiting for an answer. */
+      threads = t.filter((r) => !r.automatedBy || r.automatedBy === 'none')
+        .map((r) => Object.assign({}, r, { human: (r.people || []).length > 0 }))
+        .map((r) => Object.assign(r, { awaitingYou: !!r.awaitingYou && r.human, lastFromYou: !!r.lastFromYou && r.human }));
+      people.forEach((x) => { x.state = personState(x); });
+      if (!people.length && !threads.length) {
+        $('skyStatus').textContent = 'No mail has been read into this world yet. Connect a mailbox, and the sky fills as the threads are ingested.';
+        renderList();
+        return;
+      }
+      $('skyStatus').remove();
+      $('legend').hidden = false;
+      draw();
+      renderList();
+      loadDocs();
+    } catch (e) {
+      $('skyStatus').className = 'status error';
+      $('skyStatus').textContent = 'The mail could not be read: ' + e.message;
+    }
+  }
+  async function loadDocs() {
+    try {
+      const d = await getJson('/api/v1/documents?tag=email');
+      (Array.isArray(d) ? d : d.documents || []).forEach((doc) => { if (doc.uri) docsByThread.set(doc.uri.split('/').pop(), doc); });
+    } catch (_) { /* threads open in the mail provider instead */ }
+  }
+
+  /* ---------- the sky ---------- */
+  let svg, gWorld, nodes = [];
+  function draw() {
+    const box = $('sky').getBoundingClientRect();
+    const W = box.width, H = box.height, cx = W / 2, cy = H / 2, maxR = Math.min(W, H) / 2 - 24;
+    const R = radial(maxR);
+    d3.select('#sky').select('svg').remove();
+    svg = d3.select('#sky').insert('svg', ':first-child').attr('viewBox', `0 0 ${W} ${H}`).attr('role', 'img')
+      .attr('aria-label', mode === 'people' ? 'People you correspond with' : 'What your mail is about');
+    const defs = svg.append('defs');
+    const glow = defs.append('filter').attr('id', 'glow').attr('x', '-50%').attr('y', '-50%').attr('width', '200%').attr('height', '200%');
+    glow.append('feGaussianBlur').attr('stdDeviation', 6).attr('result', 'b');
+    const m = glow.append('feMerge'); m.append('feMergeNode').attr('in', 'b'); m.append('feMergeNode').attr('in', 'SourceGraphic');
+    Object.entries(fillOf).forEach(([k, c]) => {
+      const g = defs.append('radialGradient').attr('id', 'g-' + k).attr('cx', '35%').attr('cy', '30%');
+      g.append('stop').attr('offset', '0%').attr('stop-color', d3.color(c).brighter(0.8));
+      g.append('stop').attr('offset', '100%').attr('stop-color', d3.color(c).darker(0.6));
+    });
+    gWorld = svg.append('g');
+    RINGS.forEach((ring) => {
+      const r = R(new Date(now - ring.days * DAY).toISOString());
+      gWorld.append('circle').attr('class', 'ring').attr('cx', cx).attr('cy', cy).attr('r', r);
+      /* Labelled at the upper left, where the layout's first group rarely sits. */
+      const a = -Math.PI * 0.78;
+      gWorld.append('text').attr('class', 'ringlabel').attr('x', cx + Math.cos(a) * r).attr('y', cy + Math.sin(a) * r - 4)
+        .attr('text-anchor', 'end').text(ring.label);
+    });
+    const you = gWorld.append('g').attr('class', 'you').attr('transform', `translate(${cx},${cy})`);
+    you.append('circle').attr('r', 16).attr('fill', 'url(#g-settled)').attr('filter', 'url(#glow)').attr('opacity', .9);
+    you.append('text').attr('text-anchor', 'middle').attr('dy', 32).text('you');
+
+    nodes = mode === 'people' ? peopleNodes(R) : topicNodes(R);
+    if (!nodes.length) {
+      gWorld.append('text').attr('class', 'ringlabel').attr('x', cx).attr('y', cy + 60).attr('text-anchor', 'middle')
+        .text(mode === 'topics' ? 'Grouping your threads into topics…' : 'No correspondents yet');
+      return;
+    }
+    layout(nodes, cx, cy);
+    if (mode === 'people') drawOrgLabels(nodes);
+    const sel = gWorld.selectAll('g.bubble').data(nodes, (d) => d.key).join('g')
+      .attr('class', 'bubble').attr('tabindex', 0).attr('role', 'button')
+      .attr('aria-label', (d) => d.aria)
+      .attr('transform', (d) => `translate(${d.x},${d.y})`);
+    const drift = sel.append('g').attr('class', 'drift')
+      .style('--dx', () => (Math.random() * 4 - 2).toFixed(1) + 'px').style('--dy', () => (Math.random() * 4 - 2).toFixed(1) + 'px')
+      .style('--dur', () => (7 + Math.random() * 6).toFixed(1) + 's');
+    drift.filter((d) => d.state === 'yours').append('circle').attr('class', 'pulse').attr('r', (d) => d.r);
+    drift.append('circle').attr('class', 'core').attr('r', (d) => d.r).attr('fill', (d) => `url(#g-${d.state})`)
+      .attr('opacity', (d) => (d.state === 'quiet' ? 0.55 : 0.95));
+    drift.append('circle').attr('r', (d) => d.r * 0.9).attr('fill', 'none').attr('stroke', 'rgba(255,255,255,.18)');
+    drift.filter((d) => d.badge > 0 && d.r >= 10).append('text').attr('text-anchor', 'middle').attr('dy', '.35em')
+      .attr('font-size', (d) => Math.min(14, d.r * 0.9)).text((d) => d.badge);
+    drift.filter((d) => d.r >= 11 || d.state === 'yours').append('text').attr('class', 'name').attr('text-anchor', 'middle')
+      .attr('dy', (d) => d.r + 13).text((d) => d.label);
+    sel.on('mouseenter', (ev, d) => tip(ev, d)).on('mousemove', (ev, d) => tip(ev, d)).on('mouseleave', () => { $('tip').style.display = 'none'; })
+      .on('click', (_, d) => open(d)).on('keydown', (ev, d) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(d); } });
+    applyLit();
+  }
+
+  function peopleNodes(R) {
+    const maxI = d3.max(people, (p) => p.interactions) || 1;
+    const area = d3.scaleSqrt().domain([0, maxI]).range([5, 38]);
+    return people.map((p) => ({
+      key: 'p:' + p.id, kind: 'person', ref: p, state: p.state, r: area(p.interactions || 0), target: R(p.lastAt),
+      group: p.org || ((p.email || '').split('@')[1]) || p.name, badge: p.awaitingYou || 0,
+      label: (p.name || p.email || '').split(' ')[0],
+      aria: `${p.name}, ${p.interactions || 0} messages, last ${ago(p.lastAt)} ago` + (p.awaitingYou ? `, ${p.awaitingYou} waiting on you` : ''),
+    }));
+  }
+  function topicNodes(R) {
+    if (!topics) { groupTopics(); return []; }
+    const byId = new Map(threads.map((t) => [t.threadId, t]));
+    const maxN = d3.max(topics, (t) => t.threads.length) || 1;
+    const area = d3.scaleSqrt().domain([0, maxN]).range([12, 52]);
+    return topics.map((tp, i) => {
+      const ts = tp.threads.map((id) => byId.get(id)).filter(Boolean);
+      const last = d3.max(ts, (t) => t.lastAt);
+      const waiting = ts.filter((t) => t.awaitingYou).length;
+      return {
+        key: 't:' + i, kind: 'topic', ref: Object.assign({}, tp, { rows: ts }), r: area(ts.length), target: R(last),
+        state: waiting ? 'yours' : ts.some((t) => t.lastFromYou) ? 'theirs' : (now - (ms(last) || 0) > QUIET_DAYS * DAY ? 'quiet' : 'settled'),
+        group: 't' + i, badge: waiting, label: tp.name,
+        aria: `${tp.name}: ${ts.length} threads, last ${ago(last)} ago` + (waiting ? `, ${waiting} waiting on you` : ''),
+      };
+    }).filter((n) => n.ref.rows.length);
+  }
+
+  /* Each node is pulled to its recency ring; people at one organisation share an angle, so they
+     gather; collisions keep every bubble readable. Run to rest before painting: no jitter. */
+  function layout(ns, cx, cy) {
+    const groups = [...new Set(ns.map((n) => n.group))];
+    const angle = new Map(groups.map((g, i) => [g, (i / groups.length) * Math.PI * 2 - Math.PI / 2]));
+    ns.forEach((n) => {
+      const a = angle.get(n.group) + (Math.random() - 0.5) * 0.3;
+      n.x = cx + Math.cos(a) * n.target; n.y = cy + Math.sin(a) * n.target;
+      n.gx = cx + Math.cos(angle.get(n.group)) * n.target; n.gy = cy + Math.sin(angle.get(n.group)) * n.target;
+    });
+    const sim = d3.forceSimulation(ns)
+      .force('ring', d3.forceRadial((n) => n.target, cx, cy).strength(0.9))
+      .force('gx', d3.forceX((n) => n.gx).strength(0.06)).force('gy', d3.forceY((n) => n.gy).strength(0.06))
+      .force('collide', d3.forceCollide((n) => n.r + (n.r >= 11 || n.state === 'yours' ? 12 : 3)).iterations(3))
+      .stop();
+    for (let i = 0; i < 320; i++) sim.tick();
+  }
+  function drawOrgLabels(ns) {
+    const byGroup = d3.group(ns.filter((n) => n.ref.org), (n) => n.ref.org);
+    byGroup.forEach((members, org) => {
+      if (members.length < 2) return;
+      const x = d3.mean(members, (n) => n.x), y = d3.min(members, (n) => n.y - n.r) - 8;
+      gWorld.append('text').attr('class', 'orglabel').attr('x', x).attr('y', y).attr('text-anchor', 'middle').text(org);
+    });
+  }
+
+  function tip(ev, d) {
+    const t = $('tip'); const box = $('sky').getBoundingClientRect();
+    if (d.kind === 'person') {
+      const p = d.ref;
+      t.innerHTML = `<b>${esc(p.name)}</b>${p.org ? ' · ' + esc(p.org) : ''}<br>`
+        + `${p.interactions || 0} messages · ${p.sent || 0} from you, ${p.received || 0} from them<br>`
+        + `last ${esc(ago(p.lastAt))} ago`
+        + (p.awaitingYou ? `<br><span style="color:var(--yours)">${p.awaitingYou} thread${p.awaitingYou > 1 ? 's' : ''} waiting on you</span>` : '')
+        + (p.awaitingThem ? `<br><span style="color:var(--theirs)">you're waiting on ${p.awaitingThem}</span>` : '');
+    } else {
+      t.innerHTML = `<b>${esc(d.ref.name)}</b><br>${esc(d.ref.summary || '')}<br>${d.ref.rows.length} threads`;
+    }
+    t.style.display = 'block';
+    t.style.left = Math.min(box.width - 310, ev.clientX - box.left + 14) + 'px';
+    t.style.top = Math.min(box.height - 120, ev.clientY - box.top + 14) + 'px';
+  }
+
+  /* Highlight: a search or a selected topic lights its people and dims the rest. */
+  function applyLit() {
+    if (!gWorld) return;
+    gWorld.selectAll('g.bubble').classed('dim', (d) => lit != null && !lit.has(d.key)).classed('lit', (d) => lit != null && lit.has(d.key));
+  }
+  function lightThreads(ids) {
+    const set = new Set();
+    const idSet = new Set(ids);
+    threads.forEach((t) => { if (idSet.has(t.threadId)) (t.people || []).forEach((pid) => set.add('p:' + pid)); });
+    if (mode === 'topics' && topics) topics.forEach((tp, i) => { if (tp.threads.some((id) => idSet.has(id))) set.add('t:' + i); });
+    lit = set; applyLit();
+  }
+
+  /* ---------- topics: one model call over subjects and people, kept until the threads change ---------- */
+  let grouping = false;
+  async function groupTopics() {
+    if (grouping) return; grouping = true;
+    const sample = threads.slice(0, MAX_TOPIC_THREADS);
+    const key = 'orbit.topics.' + sample.map((t) => t.threadId).join(',').length + '.' + sample.slice(0, 5).map((t) => t.threadId).join('');
+    const cached = store.get(key);
+    if (cached && Array.isArray(cached.topics)) { topics = cached.topics; grouping = false; draw(); return; }
+    const lines = sample.map((t) => `${t.threadId} | ${(t.subject || '').slice(0, 90)} | ${(t.names || t.participants || []).slice(0, 3).join(', ')}`).join('\n');
+    const prompt = `Group these email threads into 5 to 12 topics: the projects, deals, people-matters and
+recurring subjects they are about. Each line is: id | subject | people.
+
+${lines}
+
+Answer ONLY with JSON: {"topics":[{"name":"2 to 4 words","summary":"one plain sentence","threads":["id", ...]}]}.
+Put each thread in at most one topic; leave out threads that fit none. Name topics as a person would
+(e.g. "Acme contract", "Q1 board", "Hiring"), never "Miscellaneous".`;
+    try {
+      const out = parseJson(await gateway.ai.complete({ prompt }));
+      const ids = new Set(sample.map((t) => t.threadId));
+      topics = (out.topics || []).map((t) => ({ name: String(t.name || '').slice(0, 40), summary: String(t.summary || '').slice(0, 160),
+        threads: (t.threads || []).map(String).filter((id) => ids.has(id)) })).filter((t) => t.name && t.threads.length);
+      store.set(key, { topics });
+    } catch (e) {
+      topics = [];
+      $('list').insertAdjacentHTML('afterbegin', `<div class="note">Topics could not be grouped: ${esc(e.message)}</div>`);
+    }
+    grouping = false;
+    if (mode === 'topics') draw();
+  }
+
+  /* ---------- the lists ---------- */
+  function counts() {
+    const yours = threads.filter((t) => t.awaitingYou);
+    const theirs = threads.filter((t) => t.lastFromYou && !t.awaitingYou);
+    const quiet = people.filter((p) => p.state === 'quiet');
+    $('nYours').textContent = yours.length; $('nTheirs').textContent = theirs.length; $('nQuiet').textContent = quiet.length;
+    return { yours, theirs, quiet };
+  }
+  function threadRow(t, extra) {
+    const waited = t.awaitingYou ? `<span class="age">waiting ${esc(ago(t.lastAt))}</span>` : `<span>${esc(ago(t.lastAt))} ago</span>`;
+    return `<button class="row" data-thread="${esc(t.threadId)}">
+      <div class="subj">${esc(t.subject || '(no subject)')}</div>
+      <div class="meta">${waited}<span>${esc((t.names || t.participants || []).slice(0, 3).join(', '))}</span><span>${t.messages || ''} msg</span>${t.attachments ? '<span>📎</span>' : ''}</div>
+      ${extra || ''}</button>`;
+  }
+  function renderList() {
+    const c = counts();
+    const box = $('list');
+    let html = '';
+    if (tab === 'yours') {
+      html = c.yours.sort((a, b) => (ms(a.lastAt) || 0) - (ms(b.lastAt) || 0)).map((t) => threadRow(t)).join('')
+        || '<div class="empty">Nothing is waiting on you. Every thread with someone else\'s message last has been answered.</div>';
+    } else if (tab === 'theirs') {
+      html = c.theirs.sort((a, b) => (ms(a.lastAt) || 0) - (ms(b.lastAt) || 0)).map((t) => threadRow(t)).join('')
+        || '<div class="empty">You are not waiting on anyone.</div>';
+    } else {
+      html = c.quiet.sort((a, b) => (ms(a.lastAt) || 0) - (ms(b.lastAt) || 0)).map((p) => `<button class="row" data-person="${esc(p.id)}">
+        <div class="subj">${esc(p.name)}</div><div class="meta"><span>${esc(p.org || '')}</span><span>${p.interactions} messages</span><span>last ${esc(ago(p.lastAt))} ago</span></div></button>`).join('')
+        || `<div class="empty">Nobody you used to write to has gone quiet for ${QUIET_DAYS} days.</div>`;
+    }
+    box.innerHTML = html;
+  }
+  $('tabs').addEventListener('click', (ev) => {
+    const b = ev.target.closest('button[data-tab]'); if (!b) return;
+    tab = b.dataset.tab;
+    document.querySelectorAll('#tabs button').forEach((x) => x.setAttribute('aria-selected', String(x === b)));
+    lit = null; applyLit(); renderList();
+  });
+  $('list').addEventListener('click', (ev) => {
+    const t = ev.target.closest('[data-thread]'); if (t) { openThread(t.dataset.thread); return; }
+    const p = ev.target.closest('[data-person]'); if (p) { const n = nodes.find((x) => x.key === 'p:' + p.dataset.person); if (n) open(n); else openPerson(people.find((x) => String(x.id) === p.dataset.person)); }
+    const back = ev.target.closest('[data-back]'); if (back) { lit = null; applyLit(); renderList(); }
+  });
+
+  /* ---------- detail ---------- */
+  function open(d) { if (d.kind === 'person') openPerson(d.ref); else openTopic(d.ref); }
+  function openPerson(p) {
+    if (!p) return;
+    selected = p;
+    const ts = threads.filter((t) => (t.people || []).map(String).includes(String(p.id)));
+    lit = new Set(['p:' + p.id]); applyLit();
+    const yourShare = p.interactions ? Math.round(100 * (p.sent || 0) / p.interactions) : 0;
+    const balance = p.reciprocity == null ? '' : yourShare >= 65 ? 'You do most of the writing.' : yourShare <= 35 ? 'They do most of the writing.' : 'It is an even conversation.';
+    $('list').innerHTML = `<div class="detail"><button class="close" data-back>×</button>
+      <h2>${esc(p.name)}</h2><div class="sub">${esc(p.org || '')}${p.email ? ' · ' + esc(p.email) : ''}</div>
+      <div class="facts">
+        <div class="fact"><div class="v num">${p.interactions || 0}</div><div class="k">messages, ${p.sent || 0} from you</div></div>
+        <div class="fact"><div class="v num">${p.threads || ts.length}</div><div class="k">threads together</div></div>
+        <div class="fact"><div class="v">${esc(ago(p.lastAt))}</div><div class="k">since you last spoke</div></div>
+        <div class="fact"><div class="v">${duration(p.replySeconds)}</div><div class="k">typical reply time</div></div>
+      </div>
+      <p class="say">${esc(balance)} ${p.firstAt ? 'In touch since ' + esc(new Date(p.firstAt).toLocaleDateString(undefined, { month: 'short', year: 'numeric' })) + '.' : ''}
+        ${p.awaitingYou ? `<b style="color:var(--yours)">${p.awaitingYou} waiting on you.</b>` : ''}</p>
+      </div>` + (ts.map((t) => threadRow(t)).join('') || '<div class="empty">No kept threads with them in this window.</div>');
+  }
+  function openTopic(tp) {
+    lightThreads(tp.threads);
+    $('list').innerHTML = `<div class="detail"><button class="close" data-back>×</button><h2>${esc(tp.name)}</h2><div class="sub">${esc(tp.summary || '')}</div></div>`
+      + tp.rows.slice().sort((a, b) => (ms(b.lastAt) || 0) - (ms(a.lastAt) || 0)).map((t) => threadRow(t)).join('');
+  }
+
+  async function openThread(threadId) {
+    const t = threads.find((x) => x.threadId === threadId) || { threadId, subject: '' };
+    lightThreads([threadId]);
+    const doc = docsByThread.get(threadId);
+    $('list').innerHTML = `<div class="detail"><button class="close" data-back>×</button>
+      <h2>${esc(t.subject || (doc && doc.title) || 'Thread')}</h2>
+      <div class="sub">${esc((t.names || t.participants || []).join(', '))}${t.lastAt ? ' · last ' + esc(ago(t.lastAt)) + ' ago' : ''}</div>
+      <div class="chiprow">${t.url ? `<a class="chip" href="${esc(t.url)}" target="_blank" rel="noopener noreferrer">Open in your mail ↗</a>` : ''}
+        ${t.awaitingYou ? '<span class="chip" style="color:var(--yours);border-color:rgba(245,182,76,.4)">waiting on you</span>' : ''}</div></div>
+      <div class="reader" id="reader">${doc ? '<p class="note">Reading it…</p>' : '<p class="note">This thread is not indexed, so it is not shown here; open it in your mail.</p>'}</div>`;
+    if (!doc) return;
+    try {
+      const outline = await getJson('/api/v1/documents/outline?uri=' + encodeURIComponent(doc.uri));
+      const secs = (outline.sections || []).filter((x) => x.hasText).slice(0, 60);
+      const parts = await Promise.all(secs.map((x) => getJson(`/api/v1/documents/sections?uri=${encodeURIComponent(doc.uri)}&ordinal=${x.ordinal}`)));
+      const md = parts.map((p, i) => {
+        const text = p.text || ''; const title = secs[i].title;
+        return (title && !text.startsWith(title) ? '### ' + title + '\n\n' : '') + text;
+      }).join('\n\n');
+      const reader = $('reader');
+      if (reader) reader.innerHTML = DOMPurify.sanitize(marked.parse(md || '*No text was indexed for this thread.*'));
+    } catch (e) {
+      const reader = $('reader'); if (reader) reader.innerHTML = `<p class="note">The thread did not load: ${esc(e.message)}</p>`;
+    }
+  }
+
+  /* A passage without the thread's own header lines (who wrote, when, to whom): the list row
+     already says who is in the thread, and the words that matched are what the reader came for. */
+  function passage(snippet) {
+    return String(snippet || '').replace(/^…/, '')
+      .replace(/[^\n]*?<[^>\s]+@[^>\s]+>\s+—\s+\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/g, ' ')
+      .replace(/[^\s<>]+@[^\s<>]+\s+—\s+\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/g, ' ')
+      .replace(/\b(To|Cc|Attachments): [^\n]*/g, ' ')
+      .replace(/\s+/g, ' ').trim();
+  }
+
+  /* ---------- search: meaning and words together; the people in the hits light up ---------- */
+  let searchSeq = 0;
+  async function search(q) {
+    const mine = ++searchSeq;
+    if (!q) { lit = null; applyLit(); renderList(); return; }
+    $('list').innerHTML = '<div class="note">Searching your mail…</div>';
+    const [byMeaning, byWords] = await Promise.allSettled([view('InboxSearch', { q }), view('InboxSearchWords', { q })]);
+    if (mine !== searchSeq) return;
+    const hits = new Map();
+    [byWords, byMeaning].forEach((s) => {
+      if (s.status !== 'fulfilled') return;
+      s.value.forEach((r) => {
+        const id = (r.uri || '').split('/').pop();
+        const prev = hits.get(id);
+        if (!prev || (r.score || 0) > (prev.score || 0)) hits.set(id, Object.assign({}, r, { threadId: id }));
+      });
+    });
+    const ranked = [...hits.values()].sort((a, b) => (b.score || 0) - (a.score || 0));
+    const strong = ranked.filter((h) => (h.score || 0) >= WEAK_MEANING);
+    const weak = ranked.filter((h) => (h.score || 0) < WEAK_MEANING);
+    const failed = [byMeaning, byWords].filter((s) => s.status === 'rejected');
+    lightThreads(strong.map((h) => h.threadId));
+    const words = q.toLowerCase().split(/\s+/).filter((w) => w.length > 2);
+    const mark = (s) => { let out = esc(s); words.forEach((w) => { out = out.split(esc(w)).join('<mark>' + esc(w) + '</mark>'); }); return out; };
+    const hitRow = (h) => {
+      const t = threads.find((x) => x.threadId === h.threadId) || { threadId: h.threadId, subject: h.subject };
+      return threadRow(t, `<div class="snippet"><span class="score" title="1.0 = the words are there; by meaning alone, ${WEAK_MEANING} and above is related">${(h.score || 0).toFixed(2)}</span> ${mark(passage(h.snippet))}</div>`);
+    };
+    $('list').innerHTML = `<div class="detail"><button class="close" data-back>×</button><h2>“${esc(q)}”</h2>
+        <div class="sub">${strong.length} thread${strong.length === 1 ? '' : 's'}${failed.length ? ' · one search failed: ' + esc(failed[0].reason.message) : ''}</div></div>`
+      + (strong.map(hitRow).join('') || '<div class="empty">Nothing in your indexed mail closely matches. Try other words, or fewer.</div>')
+      + (weak.length ? `<div class="note">Less related, by meaning only (score under ${WEAK_MEANING}):</div>` + weak.slice(0, 5).map(hitRow).join('') : '');
+  }
+  $('searchForm').addEventListener('submit', (ev) => { ev.preventDefault(); search($('q').value.trim()); });
+  $('q').addEventListener('search', () => { if (!$('q').value) search(''); });
+
+  /* ---------- modes ---------- */
+  function setMode(m) {
+    mode = m; lit = null;
+    $('modePeople').setAttribute('aria-pressed', String(m === 'people'));
+    $('modeTopics').setAttribute('aria-pressed', String(m === 'topics'));
+    $('scaleNote').textContent = m === 'people' ? 'area = messages exchanged · nearer the centre = more recent' : 'area = threads · nearer the centre = more recent';
+    $('sky').setAttribute('aria-label', m === 'people' ? 'Your correspondents' : 'What your mail is about');
+    if (people.length || threads.length) draw();
+  }
+  $('modePeople').addEventListener('click', () => setMode('people'));
+  $('modeTopics').addEventListener('click', () => setMode('topics'));
+  let resizeTimer; window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (people.length) draw(); }, 200); });
+  $('howLink').addEventListener('click', (ev) => { ev.preventDefault(); const h = $('how'); h.style.display = h.style.display === 'block' ? 'none' : 'block'; if (h.style.display === 'block') h.scrollIntoView({ behavior: 'smooth' }); });
+
+  load();
+})();
+</script>
+<div id="embabel-badge" style="position:fixed;bottom:0;left:0;right:0;text-align:center;padding:6px 0;background:rgba(10,10,15,0.9);border-top:1px solid rgba(99,192,245,0.2);font-size:0.75rem;color:#6b7280;z-index:9999;pointer-events:none;">
+  Created with <a href="https://worlds.embabel.com" target="_blank" rel="noopener noreferrer" style="color:#63c0f5;text-decoration:none;pointer-events:auto;">Embabel Worlds</a>
+</div>
+</body>
+</html>
