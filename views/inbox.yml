@@ -1,0 +1,84 @@
+# INBOX views — what the Orbit app (apps/orbit.html) draws: the people you correspond with, the
+# threads between you, and the mail itself found by meaning or by its words.
+#
+# They read what a connected mailbox brings a world: (me:AssistantUser)-[:EMAILED]->(:Person),
+# the host's correspondence edge with its counts and dates; :EmailSignal, one per kept thread, with
+# whose turn it is (awaitingUs: the last message came to you and you have not answered;
+# lastFromUs: you wrote last); and, when the host indexes threads as documents, Documents tagged
+# 'email' that the fused search reaches through (:Concept)-[:RELEVANT_TO]->(:Document).
+#
+# `(me:AssistantUser)` is NAMED where the edge is read so the scope rewriter binds it to the acting
+# user; another user's correspondence never leaks.
+
+- name: InboxPeople
+  description: >-
+    The people you correspond with, most recent first, with everything needed to judge the
+    relationship: their organisation, messages each way, threads, how balanced it is
+    (reciprocity: the share of messages that came from them, 0.5 = even), first and last contact,
+    the median time a reply takes, and how many threads are waiting on you (they wrote last and
+    you have not answered) or on them (you wrote last). "Who do I owe a reply", "who am I in
+    touch with most", "who have I gone quiet with".
+  params:
+    limit: { type: int, default: 150, description: "Most people to return." }
+  cypher: |
+    MATCH (me:AssistantUser)-[e:EMAILED]->(p:Person)
+    OPTIONAL MATCH (p)-[:WORKS_FOR]->(o:Organization)
+    WITH p, e, collect(DISTINCT o.name) AS orgs
+    OPTIONAL MATCH (t:EmailSignal)-[:HAS_PARTICIPANT]->(p)
+    WITH p, e, orgs,
+         sum(CASE WHEN t.awaitingUs = true THEN 1 ELSE 0 END) AS awaitingYou,
+         sum(CASE WHEN t.lastFromUs = true THEN 1 ELSE 0 END) AS awaitingThem,
+         count(t) AS keptThreads
+    RETURN p.id AS id, p.name AS name, p.primaryEmail AS email, orgs[0] AS org,
+           e.sentCount AS sent, e.receivedCount AS received, e.threadCount AS threads,
+           e.interactionCount AS interactions, e.reciprocity AS reciprocity,
+           e.firstAt AS firstAt, e.lastAt AS lastAt, e.lastInboundAt AS lastInboundAt,
+           e.lastOutboundAt AS lastOutboundAt, e.medianReplyLatencySeconds AS replySeconds,
+           awaitingYou, awaitingThem, keptThreads
+    ORDER BY lastAt DESC
+    LIMIT $limit
+
+- name: InboxThreads
+  description: >-
+    The email threads kept from your mailbox, newest first: subject, how many messages, when it
+    started and last moved, whose turn it is (awaitingUs: waiting on you; lastFromUs: you wrote
+    last), whether a machine sent it, attachments, a link to open it in the mail provider, and the
+    people in it (ids and names). "What is waiting on me", "what has gone quiet".
+  params:
+    limit: { type: int, default: 400, description: "Most threads to return." }
+  cypher: |
+    MATCH (t:EmailSignal)
+    OPTIONAL MATCH (t)-[:HAS_PARTICIPANT]->(p:Person)
+    WITH t, collect(p.id) AS people, collect(p.name) AS names
+    RETURN t.threadId AS threadId, t.subject AS subject, t.messageCount AS messages,
+           t.firstMessageAt AS firstAt, t.lastMessageAt AS lastAt, t.awaitingUs AS awaitingYou,
+           t.lastFromUs AS lastFromYou, t.automatedBy AS automatedBy, t.hasAttachments AS attachments,
+           t.sourceUrl AS url, t.lastInboundFrom AS lastFrom, t.participantNames AS participants,
+           people, names
+    ORDER BY lastAt DESC
+    LIMIT $limit
+
+- name: InboxSearch
+  description: >-
+    Email threads ABOUT a topic or question, by meaning, with the passage that matched and its
+    score (1.0 = contains the words; by meaning alone, about 0.55 is unrelated and above 0.6 is
+    related). Covers threads indexed as documents. "Emails about the indemnity cap".
+  params:
+    q: { type: string, description: "What to look for: a topic, a question, a phrase." }
+  cypher: |
+    MATCH (:Concept {value: $q})-[r:RELEVANT_TO]->(d:Document)
+    WHERE 'email' IN d.tags
+    RETURN d.uri AS uri, d.title AS subject, r.snippet AS snippet, r.score AS score, r.rank AS rank
+    ORDER BY rank
+
+- name: InboxSearchWords
+  description: >-
+    Email threads that CONTAIN the exact words, with the passage: a name, a number, an invoice
+    or clause number, a phrase as written.
+  params:
+    q: { type: string, description: "The words that must appear." }
+  cypher: |
+    MATCH (:Concept {value: $q})-[r:RELEVANT_TO {via: 'keyword'}]->(d:Document)
+    WHERE 'email' IN d.tags
+    RETURN d.uri AS uri, d.title AS subject, r.snippet AS snippet, r.score AS score, r.rank AS rank
+    ORDER BY rank
