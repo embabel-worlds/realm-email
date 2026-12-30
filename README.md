@@ -58,3 +58,18 @@ planner's UtilityAI picks the cheap deterministic policy first; if it
 matches, it writes an `AttentionCandidate`, the goal is satisfied, the
 process terminates — saving the LLM call. If the policy abstains, the
 LLM triage fires and judges. See `realm-spec` for the framework details.
+
+## Orbit
+
+`apps/orbit.html` draws the mail a connected mailbox has brought the world:
+
+- **The sky:** one bubble per person you correspond with. Area is messages exchanged, distance from the centre is time since you last spoke, and colour is whose turn it is (amber: waiting on you; blue: waiting on them; grey: gone quiet).
+- **Topics:** your threads grouped by one model call, cached in the browser.
+- **Lists:** your turn, their turn, gone quiet.
+- **Search:** by meaning and by the exact words, over threads indexed as documents. The people in the hits light up.
+
+The data comes from `views/inbox.yml`: `InboxPeople`, `InboxThreads`, `InboxSearch` and `InboxSearchWords`. Search needs the host to index threads (`assistant.email.pipeline.index-threads`).
+
+The browser harness drives the app against stubbed views:
+
+    APP=http://127.0.0.1:8042/apps/email/orbit.html TOKEN=<bearer> node tests/browser/orbit.harness.mjs
