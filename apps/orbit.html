@@ -188,6 +188,8 @@
 
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  /* An address from data, when a browser opens it as a web page, or ''. */
+  const web = (url) => { try { return ['http:', 'https:'].includes(new URL(url).protocol) ? String(url) : ''; } catch { return ''; } };
   const now = Date.now();
   const ms = (iso) => { const t = Date.parse(iso || ''); return Number.isFinite(t) ? t : null; };
   const ago = (iso) => {
@@ -533,7 +535,7 @@ Put each thread in at most one topic; leave out threads that fit none. Name topi
     $('list').innerHTML = `<div class="detail"><button class="close" data-back>×</button>
       <h2>${esc(t.subject || (doc && doc.title) || 'Thread')}</h2>
       <div class="sub">${esc((t.names || t.participants || []).join(', '))}${t.lastAt ? ' · last ' + esc(ago(t.lastAt)) + ' ago' : ''}</div>
-      <div class="chiprow">${t.url ? `<a class="chip" href="${esc(t.url)}" target="_blank" rel="noopener noreferrer">Open in your mail ↗</a>` : ''}
+      <div class="chiprow">${web(t.url) ? `<a class="chip" href="${esc(web(t.url))}" target="_blank" rel="noopener noreferrer">Open in your mail ↗</a>` : ''}
         ${t.awaitingYou ? '<span class="chip" style="color:var(--yours);border-color:rgba(245,182,76,.4)">waiting on you</span>' : ''}</div></div>
       <div class="reader" id="reader">${doc ? '<p class="note">Reading it…</p>' : '<p class="note">This thread is not indexed, so it is not shown here; open it in your mail.</p>'}</div>`;
     if (!doc) return;

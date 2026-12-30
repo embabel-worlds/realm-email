@@ -36,7 +36,8 @@ const THREADS = [
   thread('t-board', 'Board meeting dates for Q1', 12, [P.Dana, P.Priya], { awaitingYou: true }),
   thread('t-beta', 'Beta Labs MSA renewal pricing', 9, [P.Jordan], { lastFromYou: true }),
   thread('t-tomas', 'Contractor agreement signed', 31, [P.Tomas], { lastFromYou: true }),
-  thread('t-lee', 'Catch up?', 64, [P.Lee]),
+  /* Its address is no web page, so no link is drawn for it. */
+  thread('t-lee', 'Catch up?', 64, [P.Lee], { url: 'mailapp:open/t-lee' }),
   /* The last message came in, but no one you correspond with is in it: not anyone's turn. */
   thread('t-receipt', 'Your November invoice', 5, [], { awaitingYou: true }),
   /* A machine's thread: left out of the sky and the lists. */
@@ -146,6 +147,10 @@ const listText = (page) => page.locator('#list').innerText();
   check('a thread links out to the mail', (await page.locator('#list a.chip').getAttribute('href')) === 'https://mail.example/#t-acme-cap');
   await page.click('#list [data-back]');
   check('closing a thread returns to the list and clears the highlight', (await page.locator('g.bubble.dim').count()) === 0);
+  await page.locator('g.bubble[aria-label^="Lee Marsh"]').click({ force: true });
+  await page.locator('#list [data-thread="t-lee"]').click();
+  check('a thread whose address is no web page opens with no link', /Catch up\?/.test(await listText(page)) && (await page.locator('#list a.chip').count()) === 0);
+  await page.click('#list [data-back]');
 
   /* Search: both lanes merged, the passage cleaned, people lit, weak hits apart */
   await page.fill('#q', 'indemnity cap');
