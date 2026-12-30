@@ -47,9 +47,18 @@ const DOCS = THREADS.map((t) => ({ uri: 'email://gmail/morgan@larkspur.example/'
 const hit = (threadId, score, snippet) => ({ uri: 'email://gmail/morgan@larkspur.example/' + threadId, subject: THREADS.find((t) => t.threadId === threadId).subject, snippet, score, rank: 1 });
 
 let empty = false, failPeople = false, slowTopics = false;
+/* What the server answers about mailboxes, whether it knows of mail at all, and which searches it can run. */
+const GOOGLE = { providerName: 'google-workspace', displayName: 'Google', configured: true, authorizeUrl: '/api/v1/auth/oauth2/authorize/google-workspace' };
+const OUTLOOK = { providerName: 'microsoft-graph', displayName: 'Microsoft 365 Outlook', configured: true, authorizeUrl: '/api/v1/auth/oauth2/authorize/microsoft-graph' };
+const CONNECTED = { providers: [GOOGLE, OUTLOOK], accounts: [{ provider: 'google-workspace', accountId: 'morgan@larkspur.example', displayName: 'Morgan' }] };
+const NONE = { providers: [GOOGLE, OUTLOOK], accounts: [] };
+let signIns = [{ name: 'google-workspace', status: 'ready' }];
+let mailboxes = CONNECTED, noMail = false, searchDown = [], indexed = true;
+const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
+const OPERATOR_TEXT = 'operator text no reader should meet';
 const views = {
-  InboxPeople: () => { if (failPeople) throw new Error('the graph is unavailable'); return empty ? [] : PEOPLE; },
-  InboxThreads: () => (empty ? [] : THREADS),
+  InboxPeople: () => { if (noMail) refuse('VIEW_QUERY_INVALID', OPERATOR_TEXT); if (failPeople) throw new Error('the graph is unavailable'); return empty ? [] : PEOPLE; },
+  InboxThreads: () => { if (noMail) refuse('VIEW_QUERY_INVALID', OPERATOR_TEXT); return empty ? [] : THREADS; },
   InboxSearch: ({ q }) => (/indemnity/.test(q) ? [hit('t-acme-cap', 1.0, '…Casey Holt <casey@acme.example> — 2026-11-14T10:00\nTo: morgan@larkspur.example  \n\nour counsel would like the indemnity capped at twice the annual fees'),
     hit('t-beta', 0.6, 'Ahead of the renewal: a flat annual fee')] : []),
   InboxSearchWords: ({ q }) => (/indemnity/.test(q) ? [hit('t-acme-cap', 1.0, 'the indemnity in clause 9.1 is limited to two times the fees')] : []),
@@ -79,10 +88,11 @@ async function openPage() {
       columnSources: {}, metrics: { durationMs: 1, externalCalls: 0, semanticCalls: 0, cacheHit: false }, ...extra });
     const body = JSON.parse(r.request().postData() || '{}');
     try {
+      if (searchDown.includes(name)) refuse('INDEX_UNAVAILABLE', OPERATOR_TEXT);
       const data = views[name](body.args || {});
       return r.fulfill({ json: envelope({ status: 'SUCCEEDED', outcome: data.length ? 'OK' : 'EMPTY', data }) });
     } catch (e) {
-      return r.fulfill({ json: envelope({ status: 'FAILED', outcome: 'FAILED', data: [], error: { code: 'STUB', message: e.message } }) });
+      return r.fulfill({ json: envelope({ status: 'FAILED', outcome: 'FAILED', data: [], error: { code: e.code || 'STUB', message: e.message } }) });
     }
   });
   await page.route(/\/api\/v1\/tools\/ai_complete$/, async (r) => {
@@ -90,7 +100,9 @@ async function openPage() {
     if (slowTopics) await new Promise((res) => setTimeout(res, 1500));
     return r.fulfill({ json: { result: { text: JSON.stringify(TOPICS) } } });
   });
-  await page.route('**/api/v1/documents?tag=email', (r) => r.fulfill({ json: { documents: DOCS } }));
+  await page.route('**/api/v1/documents?tag=email', (r) => r.fulfill({ json: { documents: indexed ? DOCS : [] } }));
+  await page.route('**/api/v1/email/connections', (r) => (mailboxes ? r.fulfill({ json: mailboxes }) : r.fulfill({ status: 404, json: {} })));
+  await page.route('**/api/v1/auth/oauth2/providers', (r) => r.fulfill({ json: signIns }));
   await page.route(/\/api\/v1\/documents\/outline/, (r) => r.fulfill({ json: { sections: [{ ordinal: 0, title: 'Casey Holt — 2026-11-14T10:00', hasText: true }, { ordinal: 1, title: 'Attachment: Acme MSA redline.pdf', hasText: true }] } }));
   await page.route(/\/api\/v1\/documents\/sections/, (r) => {
     const ordinal = new URL(r.request().url()).searchParams.get('ordinal');
@@ -220,6 +232,92 @@ const listText = (page) => page.locator('#list').innerText();
   await page.waitForFunction(() => /could not be read/.test(document.getElementById('sky').textContent), null, { timeout: 15000 }).catch(() => {});
   check('a failed view says the mail could not be read, and why', /could not be read: the graph is unavailable/.test(await page.locator('#sky').innerText()));
   failPeople = false;
+  await page.close();
+}
+
+/* ---------- no mailbox: said plainly, and only when the server says so ---------- */
+const skyText = (page) => page.locator('#sky').innerText();
+const skySays = (page, text) => page.waitForFunction((t) => document.getElementById('sky').textContent.includes(t), text, { timeout: 15000 }).catch(() => {});
+{
+  noMail = true; mailboxes = NONE;
+  const { page, errors } = await openPage();
+  await skySays(page, 'No mailbox is connected');
+  const sky = await skyText(page);
+  check('with no mailbox the sky says so, not the engine\'s refusal', /No mailbox is connected to this world/.test(sky) && !sky.includes(OPERATOR_TEXT), sky.slice(0, 200));
+  check('it offers the provider this world can sign in to, and only that one, and comes back here', (await page.locator('#skyStatus a').count()) === 1
+    && (await page.locator('#skyStatus a').getAttribute('href')) === GOOGLE.authorizeUrl + '?returnTo=%2Fapps%2Femail%2Forbit.html' && /Connect Google/.test(sky));
+  check('with no bubbles there is no legend', !(await page.locator('#legend').isVisible()));
+  check('with no mailbox the lists claim nothing', (await listText(page)).trim() === '', await listText(page));
+  await page.fill('#q', 'indemnity');
+  await page.press('#q', 'Enter');
+  await page.waitForTimeout(300);
+  check('with no mailbox a search says there is no mail to search', /no mail to search/.test(await listText(page)) && !/Try other words/.test(await listText(page)));
+  check('no console errors without a mailbox', errors.length === 0, errors.join(' | '));
+  await page.close();
+}
+{
+  signIns = [];
+  const { page } = await openPage();
+  await skySays(page, 'No mailbox is connected');
+  check('with no provider in the world, it says how to get one', /Install a realm that brings a mail provider/.test(await skyText(page)) && (await page.locator('#skyStatus a').count()) === 0);
+  signIns = [{ name: 'google-workspace', status: 'ready' }];
+  await page.close();
+}
+{
+  noMail = false; empty = true; mailboxes = NONE;
+  const { page } = await openPage();
+  await skySays(page, 'No mailbox is connected');
+  check('email on, nothing read and no mailbox: it says to connect one', /No mailbox is connected to this world/.test(await skyText(page)));
+  empty = false;
+  await page.close();
+}
+for (const [why, answer] of [['a mailbox is connected', CONNECTED], ['the server does not say', null]]) {
+  noMail = true; mailboxes = answer;
+  const { page } = await openPage();
+  await skySays(page, 'could not be read');
+  check(`a refused view when ${why} is still an error, with its reason`, new RegExp('could not be read: ' + OPERATOR_TEXT).test(await skyText(page)));
+  noMail = false; mailboxes = CONNECTED;
+  await page.close();
+}
+{
+  failPeople = true; mailboxes = NONE;
+  const { page } = await openPage();
+  await skySays(page, 'could not be read');
+  check('another fault is not blamed on a missing mailbox', /could not be read: the graph is unavailable/.test(await skyText(page)));
+  failPeople = false; mailboxes = CONNECTED;
+  await page.close();
+}
+
+/* ---------- search that is not available ---------- */
+async function searched(q) {
+  const { page } = await openPage();
+  await page.waitForSelector('g.bubble', { timeout: 20000 });
+  await page.fill('#q', q);
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => !/Searching your mail/.test(document.getElementById('list').textContent) && document.querySelector('#list .sub'), null, { timeout: 8000 }).catch(() => {});
+  const text = await listText(page);
+  await page.close();
+  return text;
+}
+{
+  searchDown = ['InboxSearch'];
+  const found = await searched('indemnity');
+  check('without search by meaning the words still find the thread, and the line says why', /1 thread/.test(found) && /Acme indemnity cap/.test(found)
+    && /search by meaning is not available on this server/.test(found) && !found.includes(OPERATOR_TEXT), found.slice(0, 200));
+  const none = await searched('tomatoes');
+  check('with no match and one search missing, no advice to try other words', /0 threads/.test(none) && /not available on this server/.test(none) && !/Try other words/.test(none), none.slice(0, 200));
+  searchDown = ['InboxSearch', 'InboxSearchWords'];
+  const down = await searched('indemnity');
+  check('with neither search, one line says search is not available', /Search is not available on this server/.test(down) && !down.includes(OPERATOR_TEXT) && !/Try other words|threads/.test(down), down.slice(0, 200));
+  searchDown = []; indexed = false;
+  const unindexed = await searched('tomatoes');
+  check('with no mail indexed, one line says so', /none of your mail is indexed on this server/.test(unindexed) && !/Try other words/.test(unindexed), unindexed.slice(0, 200));
+  indexed = true;
+}
+{
+  const { page } = await openPage();
+  await page.waitForSelector('g.bubble', { timeout: 20000 });
+  check('the help names no server setting', !/assistant\.email/.test(await page.locator('#how').textContent()));
   await page.close();
 }
 

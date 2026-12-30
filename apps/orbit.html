@@ -71,6 +71,7 @@
     box-shadow: 0 12px 40px rgba(0,0,0,.5); font-size: 13px; color: var(--mid); }
   #tip b { color: var(--text); font-weight: 600; }
 
+  .legend[hidden] { display: none; }
   .legend { position: absolute; left: 14px; bottom: 12px; display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--mid);
     background: rgba(7,7,12,.7); padding: 6px 10px; border-radius: 10px; }
   .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
@@ -171,7 +172,7 @@
   <p>Search runs two ways at once over the threads indexed as documents: by meaning, and by the exact words. A score of 1.0 means the words are there; a meaning-only score under 0.65 is usually unrelated, so those are listed apart and light no one up. The people in the matching threads light up in the sky.</p>
   <h3>The views behind it</h3>
   <pre id="howViews">InboxPeople, InboxThreads, InboxSearch, InboxSearchWords (realm-email, views/inbox.yml)</pre>
-  <p>An empty sky means no mailbox has been ingested into this world yet, or every thread was screened out as promotional. An empty search means no indexed thread matches: threads are indexed only when the server's <code>assistant.email.pipeline.index-threads</code> is on.</p>
+  <p>An empty sky means no mail has been read into this world yet, or every thread was screened out as promotional; when no mailbox is connected, the sky says so. An empty search means no indexed thread matches. Search reads only the threads the server has indexed as documents, and search by meaning also needs an embedding model there; when either is missing, the search says so.</p>
   <h3>What the world did here</h3>
   <p>The relationship numbers come from the correspondence graph the email pipeline builds from headers alone, with no model call; the turn-taking is read from each thread's last message; the search is the same fused index your files use. One query language reaches all three.</p>
 </section>
@@ -209,7 +210,10 @@
 
   async function view(name, args) {
     const env = await embabel.views.invoke(name, args || {}, { cache: false });
-    if (!env || env.status === 'FAILED' || env.error) throw new Error((env && env.error && env.error.message) || name + ' did not complete.');
+    if (!env || env.status === 'FAILED' || env.error) {
+      const error = (env && env.error) || {};
+      throw Object.assign(new Error(error.message || name + ' did not complete.'), { code: error.code });
+    }
     return Array.isArray(env.data) ? env.data : [];
   }
   async function getJson(url) {
@@ -227,6 +231,7 @@
   /* ---------- state ---------- */
   let people = [], threads = [], docsByThread = new Map(), topics = null;
   let mode = 'people', tab = 'yours', lit = null, selected = null;
+  let noMailbox = false;          // the server says this world has no mailbox connected
 
   /* ---------- the model of a relationship: whose turn, how recent, how big ---------- */
   function personState(p) {
@@ -250,6 +255,28 @@
   }
 
   /* ---------- load ---------- */
+  /* What the server says about mailboxes, or null when it does not say: the accounts connected, and the
+     mail providers this world can connect one through. A provider counts only when the world also lists it
+     for signing in: the mail list names every kind the server knows, whether or not a realm brings it. */
+  async function mailboxes() {
+    try {
+      const [mail, signIns] = await Promise.all([getJson('/api/v1/email/connections'), getJson('/api/v1/auth/oauth2/providers').catch(() => [])]);
+      const offered = new Set((signIns || []).map((p) => p.name));
+      return { accounts: mail.accounts || [], providers: (mail.providers || []).filter((p) => offered.has(p.providerName)) };
+    } catch { return null; }
+  }
+
+  /* Without a mailbox the views are refused, since the world knows nothing of mail. That is told from
+     the refusal's code and the server's list of accounts together, so another fault is still said. */
+  function showNoMailbox(providers) {
+    noMailbox = true;
+    const ways = providers.map((p) => `<a href="/api/v1/auth/oauth2/authorize/${encodeURIComponent(p.providerName)}?returnTo=${encodeURIComponent(location.pathname)}">Connect ${esc(p.displayName)}</a>`);
+    $('skyStatus').className = 'status';
+    $('skyStatus').innerHTML = `<p>No mailbox is connected to this world. ${ways.length ? ways.join(' or ') + ', and the sky fills as your mail is read.'
+      : 'Install a realm that brings a mail provider, such as realm-google for Gmail, then connect your account in Settings, under Keys and connections.'}</p>`;
+    renderList();
+  }
+
   async function load() {
     try {
       const [p, t] = await Promise.all([view('InboxPeople', {}), view('InboxThreads', {})]);
@@ -262,6 +289,8 @@
         .map((r) => Object.assign(r, { awaitingYou: !!r.awaitingYou && r.human, lastFromYou: !!r.lastFromYou && r.human }));
       people.forEach((x) => { x.state = personState(x); });
       if (!people.length && !threads.length) {
+        const connections = await mailboxes();
+        if (connections && !connections.accounts.length) { showNoMailbox(connections.providers); return; }
         $('skyStatus').textContent = 'No mail has been read into this world yet. Connect a mailbox, and the sky fills as the threads are ingested.';
         renderList();
         return;
@@ -272,15 +301,20 @@
       renderList();
       loadDocs();
     } catch (e) {
+      const connections = e.code === 'VIEW_QUERY_INVALID' ? await mailboxes() : null;
+      if (connections && !connections.accounts.length) { showNoMailbox(connections.providers); return; }
       $('skyStatus').className = 'status error';
       $('skyStatus').textContent = 'The mail could not be read: ' + e.message;
     }
   }
-  async function loadDocs() {
-    try {
-      const d = await getJson('/api/v1/documents?tag=email');
+  /* The threads indexed as documents, asked for once; true when the list was read. */
+  let docsRead = null;
+  function loadDocs() {
+    docsRead = docsRead || getJson('/api/v1/documents?tag=email').then((d) => {
       (Array.isArray(d) ? d : d.documents || []).forEach((doc) => { if (doc.uri) docsByThread.set(doc.uri.split('/').pop(), doc); });
-    } catch (_) { /* threads open in the mail provider instead */ }
+      return true;
+    }).catch(() => false /* threads open in the mail provider instead */);
+    return docsRead;
   }
 
   /* ---------- the sky ---------- */
@@ -473,6 +507,7 @@ Put each thread in at most one topic; leave out threads that fit none. Name topi
       ${extra || ''}</button>`;
   }
   function renderList() {
+    if (noMailbox) { $('list').innerHTML = ''; return; }
     const c = counts();
     const box = $('list');
     let html = '';
@@ -566,9 +601,13 @@ Put each thread in at most one topic; leave out threads that fit none. Name topi
 
   /* ---------- search: meaning and words together; the people in the hits light up ---------- */
   let searchSeq = 0;
+  const searchHead = (q, sub) => `<div class="detail"><button class="close" data-back>×</button><h2>“${esc(q)}”</h2>
+        <div class="sub">${esc(sub)}</div></div>`;
+  const searchSays = (q, line) => { lit = null; applyLit(); $('list').innerHTML = searchHead(q, line); };
   async function search(q) {
     const mine = ++searchSeq;
     if (!q) { lit = null; applyLit(); renderList(); return; }
+    if (noMailbox) { searchSays(q, 'No mailbox is connected to this world, so there is no mail to search.'); return; }
     $('list').innerHTML = '<div class="note">Searching your mail…</div>';
     const [byMeaning, byWords] = await Promise.allSettled([view('InboxSearch', { q }), view('InboxSearchWords', { q })]);
     if (mine !== searchSeq) return;
@@ -585,6 +624,21 @@ Put each thread in at most one topic; leave out threads that fit none. Name topi
     const strong = ranked.filter((h) => (h.score || 0) >= WEAK_MEANING);
     const weak = ranked.filter((h) => (h.score || 0) < WEAK_MEANING);
     const failed = [byMeaning, byWords].filter((s) => s.status === 'rejected');
+    /* An index that is not there is the server's set-up, not the words typed: said in one line. */
+    const unavailable = failed.filter((s) => s.reason.code === 'INDEX_UNAVAILABLE');
+    if (!hits.size && (await loadDocs()) && !docsByThread.size) {
+      if (mine === searchSeq) searchSays(q, 'Search is not available: none of your mail is indexed on this server.');
+      return;
+    }
+    if (mine !== searchSeq) return;
+    if (failed.length === 2) {
+      const other = failed.find((s) => s.reason.code !== 'INDEX_UNAVAILABLE');
+      searchSays(q, other ? 'The search could not be run: ' + other.reason.message : 'Search is not available on this server.');
+      return;
+    }
+    const partly = !failed.length ? '' : unavailable.length
+      ? ` · by ${byMeaning.status === 'rejected' ? 'the words only: search by meaning' : 'meaning only: search by the words'} is not available on this server`
+      : ' · one search failed: ' + failed[0].reason.message;
     lightThreads(strong.map((h) => h.threadId));
     const words = q.toLowerCase().split(/\s+/).filter((w) => w.length > 2);
     const mark = (s) => { let out = esc(s); words.forEach((w) => { out = out.split(esc(w)).join('<mark>' + esc(w) + '</mark>'); }); return out; };
@@ -592,9 +646,8 @@ Put each thread in at most one topic; leave out threads that fit none. Name topi
       const t = threads.find((x) => x.threadId === h.threadId) || { threadId: h.threadId, subject: h.subject };
       return threadRow(t, `<div class="snippet"><span class="score" title="1.0 = the words are there; by meaning alone, ${WEAK_MEANING} and above is related">${(h.score || 0).toFixed(2)}</span> ${mark(passage(h.snippet))}</div>`);
     };
-    $('list').innerHTML = `<div class="detail"><button class="close" data-back>×</button><h2>“${esc(q)}”</h2>
-        <div class="sub">${strong.length} thread${strong.length === 1 ? '' : 's'}${failed.length ? ' · one search failed: ' + esc(failed[0].reason.message) : ''}</div></div>`
-      + (strong.map(hitRow).join('') || '<div class="empty">Nothing in your indexed mail closely matches. Try other words, or fewer.</div>')
+    $('list').innerHTML = searchHead(q, `${strong.length} thread${strong.length === 1 ? '' : 's'}${partly}`)
+      + (strong.map(hitRow).join('') || (failed.length ? '' : '<div class="empty">Nothing in your indexed mail closely matches. Try other words, or fewer.</div>'))
       + (weak.length ? `<div class="note">Less related, by meaning only (score under ${WEAK_MEANING}):</div>` + weak.slice(0, 5).map(hitRow).join('') : '');
   }
   $('searchForm').addEventListener('submit', (ev) => { ev.preventDefault(); search($('q').value.trim()); });
